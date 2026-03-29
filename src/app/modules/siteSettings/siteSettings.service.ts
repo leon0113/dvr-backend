@@ -1,0 +1,26 @@
+import { SiteSettingsModel } from './siteSettings.model';
+import { ISiteSettings } from './siteSettings.interface';
+
+const DEFAULTS: ISiteSettings = {
+  mobile:  '+1 (416) 951-9929',
+  office:  '+1 (647) 946-2959',
+  email:   'info@dvrealty.ca',
+  address: '885 Progress Ave #109, Scarborough, ON M1H 3G3',
+};
+
+// Singleton — creates with defaults on first access
+const get = async () => {
+  let doc = await SiteSettingsModel.findOne({});
+  if (!doc) doc = await SiteSettingsModel.create(DEFAULTS);
+  return doc;
+};
+
+const update = async (data: Partial<ISiteSettings>) => {
+  return await SiteSettingsModel.findOneAndUpdate(
+    {},
+    { $set: data },
+    { upsert: true, new: true }
+  );
+};
+
+export const siteSettingsService = { get, update };
