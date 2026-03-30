@@ -6,6 +6,8 @@ import { realEstateGuideRoutes } from "../app/modules/realEstateGuide/realEstate
 import { newsletterRoutes } from "../app/modules/newsletter/newsletter.route";
 import { contactMessageRoutes } from "../app/modules/contactMessage/contactMessage.route";
 import { siteSettingsRoutes } from "../app/modules/siteSettings/siteSettings.route";
+import { propertiesRoutes } from "../app/modules/properties/properties.route";
+import { propertyInquiryRoutes } from "../app/modules/propertyInquiry/propertyInquiry.route";
 
 const router = express.Router();
 
@@ -17,6 +19,8 @@ const moduleRoutes = [
   { path: "/newsletters",       route: newsletterRoutes },
   { path: "/contact-messages",  route: contactMessageRoutes },
   { path: "/site-settings",     route: siteSettingsRoutes },
+  { path: "/properties",        route: propertiesRoutes },
+  { path: "/property-inquiries", route: propertyInquiryRoutes },
 ];
 
 moduleRoutes.forEach((route) => {

@@ -6,13 +6,18 @@ const DEFAULTS: ISiteSettings = {
   office:  '+1 (647) 946-2959',
   email:   'info@dvrealty.ca',
   address: '885 Progress Ave #109, Scarborough, ON M1H 3G3',
+  facebook:  '',
+  twitter:   '',
+  instagram: '',
+  youtube:   '',
+  linkedin:  '',
 };
 
-// Singleton — creates with defaults on first access
+// Singleton — creates with defaults on first access; merges defaults for legacy docs missing social fields
 const get = async () => {
   let doc = await SiteSettingsModel.findOne({});
   if (!doc) doc = await SiteSettingsModel.create(DEFAULTS);
-  return doc;
+  return { ...DEFAULTS, ...doc.toObject() };
 };
 
 const update = async (data: Partial<ISiteSettings>) => {

@@ -9,6 +9,11 @@ const siteSettingsSchema = new Schema<ISiteSettingsDocument>(
     office:  { type: String, required: true, trim: true },
     email:   { type: String, required: true, trim: true, lowercase: true },
     address: { type: String, required: true, trim: true },
+    facebook:  { type: String, trim: true, default: '' },
+    twitter:   { type: String, trim: true, default: '' },
+    instagram: { type: String, trim: true, default: '' },
+    youtube:   { type: String, trim: true, default: '' },
+    linkedin:  { type: String, trim: true, default: '' },
   },
   { timestamps: true }
 );

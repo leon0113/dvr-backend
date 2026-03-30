@@ -9,8 +9,28 @@ const get = asyncHandler(async (_req: Request, res: Response) => {
 });
 
 const update = asyncHandler(async (req: Request, res: Response) => {
-  const { mobile, office, email, address } = req.body;
-  const result = await siteSettingsService.update({ mobile, office, email, address });
+  const {
+    mobile,
+    office,
+    email,
+    address,
+    facebook,
+    twitter,
+    instagram,
+    youtube,
+    linkedin,
+  } = req.body;
+  const result = await siteSettingsService.update({
+    mobile,
+    office,
+    email,
+    address,
+    facebook,
+    twitter,
+    instagram,
+    youtube,
+    linkedin,
+  });
   sendResponse(res, { status_code: 200, success: true, message: 'Site settings updated', data: result });
 });
 
