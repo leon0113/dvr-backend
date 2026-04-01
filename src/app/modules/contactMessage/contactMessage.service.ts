@@ -1,7 +1,15 @@
 import { ContactMessageModel } from './contactMessage.model';
+import { sendNewContactNotification } from '../../../helpers/siteFormNotifiers';
 
 const create = async (data: { name: string; phone?: string; email: string; message: string }) => {
-  return await ContactMessageModel.create(data);
+  const doc = await ContactMessageModel.create(data);
+  void sendNewContactNotification({
+    name: doc.name,
+    email: doc.email,
+    phone: doc.phone,
+    message: doc.message,
+  });
+  return doc;
 };
 
 const getAll = async () => {

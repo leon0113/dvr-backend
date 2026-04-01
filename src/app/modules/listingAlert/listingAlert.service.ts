@@ -1,7 +1,14 @@
 import { ListingAlertModel } from './listingAlert.model';
+import { sendListingAlertNotification } from '../../../helpers/siteFormNotifiers';
 
 const createAlert = async (city: string, email: string, type: string) => {
-  return await ListingAlertModel.create({ city, email, type });
+  const doc = await ListingAlertModel.create({ city, email, type });
+  void sendListingAlertNotification({
+    city: doc.city,
+    email: doc.email,
+    type: doc.type,
+  });
+  return doc;
 };
 
 const getAllAlerts = async () => {

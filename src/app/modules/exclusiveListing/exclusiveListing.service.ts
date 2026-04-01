@@ -1,8 +1,23 @@
 import { ExclusiveListingModel } from './exclusiveListing.model';
 import { IExclusiveListing } from './exclusiveListing.interface';
+import { sendExclusiveListingNotification } from '../../../helpers/siteFormNotifiers';
 
 const createRequest = async (data: Omit<IExclusiveListing, 'status'>) => {
-  return await ExclusiveListingModel.create(data);
+  const doc = await ExclusiveListingModel.create(data);
+  void sendExclusiveListingNotification({
+    name: doc.name,
+    phone: doc.phone,
+    email: doc.email,
+    bestTimeToContact: doc.bestTimeToContact,
+    currentlyOwnOrRent: doc.currentlyOwnOrRent,
+    lookingToPurchase: doc.lookingToPurchase,
+    minPurchasePrice: doc.minPurchasePrice,
+    maxPurchasePrice: doc.maxPurchasePrice,
+    workingWithAgent: doc.workingWithAgent,
+    role: doc.role,
+    specialRequirements: doc.specialRequirements || '',
+  });
+  return doc;
 };
 
 const getAllRequests = async () => {

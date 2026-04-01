@@ -1,5 +1,11 @@
+import path from 'path';
 import dotenv from 'dotenv';
-dotenv.config();
+
+// Load repo-root .env regardless of cwd; override so file wins over empty shell vars.
+dotenv.config({
+  path: path.resolve(__dirname, '../../.env'),
+  override: true,
+});
 
 export default {
   NODE_ENV:           process.env.NODE_ENV || 'development',

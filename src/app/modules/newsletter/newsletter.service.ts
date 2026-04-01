@@ -1,9 +1,12 @@
 import { NewsletterModel } from './newsletter.model';
+import { sendNewsletterSignupNotification } from '../../../helpers/siteFormNotifiers';
 
 const subscribe = async (email: string) => {
   const existing = await NewsletterModel.findOne({ email });
   if (existing) return existing;
-  return await NewsletterModel.create({ email });
+  const doc = await NewsletterModel.create({ email });
+  void sendNewsletterSignupNotification(doc.email);
+  return doc;
 };
 
 const getAll = async () => {

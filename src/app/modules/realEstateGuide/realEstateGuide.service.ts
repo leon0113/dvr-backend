@@ -1,8 +1,17 @@
 import { RealEstateGuideModel } from './realEstateGuide.model';
 import { IRealEstateGuide } from './realEstateGuide.interface';
+import { sendRealEstateGuideNotification } from '../../../helpers/siteFormNotifiers';
 
 const createRequest = async (data: Omit<IRealEstateGuide, 'status'>) => {
-  return await RealEstateGuideModel.create(data);
+  const doc = await RealEstateGuideModel.create(data);
+  void sendRealEstateGuideNotification({
+    name: doc.name,
+    email: doc.email,
+    phone: doc.phone,
+    selectedReports: doc.selectedReports || [],
+    role: doc.role,
+  });
+  return doc;
 };
 
 const getAllRequests = async () => {
