@@ -11,4 +11,7 @@ export interface ISiteSettings {
   instagram: string;
   youtube:   string;
   linkedin:  string;
+  /** Homepage hero — plain text; newlines render as line breaks. */
+  heroHeadline: string;
+  heroSubtext:  string;
 }

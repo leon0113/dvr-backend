@@ -11,7 +11,6 @@ const app: Application = express();
 const corsOptions = {
   origin: [
     'https://dvr-sample.netlify.app',
-    'https://youngcast.classicecommerce.com',
     'http://localhost:5173',
     'http://localhost:5174',
     'http://localhost:3001',

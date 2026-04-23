@@ -20,6 +20,17 @@ const siteSettingsSchema = new Schema<ISiteSettingsDocument>(
     instagram: { type: String, trim: true, default: '' },
     youtube:   { type: String, trim: true, default: '' },
     linkedin:  { type: String, trim: true, default: '' },
+    heroHeadline: {
+      type: String,
+      trim: true,
+      default: 'Experience Luxury Living\nBeyond Expectations',
+    },
+    heroSubtext: {
+      type: String,
+      trim: true,
+      default:
+        'Step into exclusive properties that combine timeless design, modern comfort, and the finest neighborhood amenities.',
+    },
   },
   { timestamps: true }
 );

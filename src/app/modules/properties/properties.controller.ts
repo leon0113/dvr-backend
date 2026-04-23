@@ -12,7 +12,8 @@ const LIST_SELECT = [
   'StateOrProvince', 'CountyOrParish',
   'BedroomsTotal', 'BathroomsTotalInteger', 'BuildingAreaTotal',
   'PropertyType', 'PropertySubType', 'MlsStatus', 'StandardStatus',
-  'TransactionType', 'ListingContractDate', 'ListOfficeName',
+  'TransactionType', 'ListingContractDate', 'OriginalEntryTimestamp',
+  'ListOfficeName',
 ].join(',');
 
 const LISTING_TYPE_TO_PROPERTY_TYPE_KEYWORDS: Record<string, string[]> = {
@@ -34,19 +35,26 @@ interface ODataResponse<T> {
   '@odata.nextLink'?: string;
 }
 
+// AMPRE paginates with explicit $skip/$top (it does NOT return @odata.nextLink
+// and silently caps each response at 100 rows by default, 10,000 maximum).
 const fetchAllODataPages = async <T>(
-  initialUrl: string,
+  baseUrl: string,
   headers: Record<string, string>,
   timeout = 15000,
+  pageSize = 1000,
+  maxRecords = 5000,
 ): Promise<T[]> => {
+  const sep = baseUrl.includes('?') ? '&' : '?';
   const items: T[] = [];
-  let nextUrl: string | undefined = initialUrl;
 
-  while (nextUrl) {
-    const pageRes = await axios.get(nextUrl, { headers, timeout });
-    const pageData = pageRes.data as ODataResponse<T>;
-    items.push(...(pageData.value ?? []));
-    nextUrl = pageData['@odata.nextLink'];
+  while (items.length < maxRecords) {
+    const remaining = maxRecords - items.length;
+    const top = Math.min(pageSize, remaining);
+    const pageUrl = `${baseUrl}${sep}$top=${top}&$skip=${items.length}`;
+    const pageRes = await axios.get(pageUrl, { headers, timeout });
+    const rows = (pageRes.data as ODataResponse<T>).value ?? [];
+    items.push(...rows);
+    if (rows.length < top) break;
   }
 
   return items;
@@ -65,16 +73,37 @@ const normalizeMediaUrl = (url: string): string => {
 
 // ── GET /properties  ──────────────────────────────────────────────────────────
 const getProperties = asyncHandler(async (req: Request, res: Response) => {
-  const { source } = req.query as { source?: string };
+  const { source, city, type, q, page: pageRaw, pageSize: pageSizeRaw } =
+    req.query as {
+      source?: string;
+      city?: string;
+      type?: string;
+      q?: string;
+      page?: string;
+      pageSize?: string;
+    };
+
   const token =
     source === 'featured'
       ? (process.env.AMPRE_TOKEN_DVR || process.env.AMPRE_TOKEN)
       : process.env.AMPRE_TOKEN;
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
 
-  const { city, type } = req.query as { city?: string; type?: string };
+  const page = Math.max(1, parseInt(String(pageRaw ?? '1'), 10) || 1);
+  const pageSize = Math.min(
+    100,
+    Math.max(1, parseInt(String(pageSizeRaw ?? '24'), 10) || 24),
+  );
+  const skip = (page - 1) * pageSize;
+
   const queryParts: string[] = [];
   const filterClauses: string[] = [];
+
+  filterClauses.push(`StandardStatus eq 'Active'`);
+
+  if (source === 'featured') {
+    filterClauses.push(`ListOfficeName eq 'DREAM VALLEY REALTY INC.'`);
+  }
 
   if (city?.trim()) {
     const escaped = city.trim().replace(/'/g, "''");
@@ -92,14 +121,43 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  if (filterClauses.length > 0) {
-    queryParts.push(`$filter=${encodeURIComponent(filterClauses.join(' and '))}`);
+  if (q?.trim()) {
+    const escaped = q.trim().replace(/'/g, "''");
+    // ListingKey is the OData entity key — use eq, not contains (AMPRE 400s otherwise).
+    // Other text fields support contains().
+    filterClauses.push(
+      `(ListingKey eq '${escaped}'` +
+        ` or contains(ListingId, '${escaped}')` +
+        ` or contains(UnparsedAddress, '${escaped}')` +
+        ` or contains(City, '${escaped}'))`,
+    );
   }
+
+  queryParts.push(`$filter=${encodeURIComponent(filterClauses.join(' and '))}`);
   queryParts.push(`$select=${LIST_SELECT}`);
   queryParts.push('$orderby=ListingContractDate desc');
+  queryParts.push(`$top=${pageSize}`);
+  queryParts.push(`$skip=${skip}`);
+  queryParts.push('$count=true');
 
   const propUrl = `${AMPRE_BASE}/Property?${queryParts.join('&')}`;
-  const properties = await fetchAllODataPages<RawProperty>(propUrl, headers);
+  let properties: RawProperty[] = [];
+  let total = 0;
+  try {
+    const pageRes = await axios.get(propUrl, { headers, timeout: 15000 });
+    properties = (pageRes.data?.value ?? []) as RawProperty[];
+    total = Number(pageRes.data?.['@odata.count'] ?? properties.length);
+  } catch (err) {
+    // AMPRE returns 400 for invalid filters (e.g. a search term that triggers
+    // a malformed clause). Treat as "no results" instead of bubbling a 500 —
+    // the filter is user-driven and shouldn't fail the page.
+    if (axios.isAxiosError(err) && err.response?.status === 400) {
+      properties = [];
+      total = 0;
+    } else {
+      throw err;
+    }
+  }
 
   // Attach primary photo to each listing
   if (properties.length > 0) {
@@ -137,7 +195,12 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  sendResponse(res, { status_code: 200, success: true, message: 'Properties fetched successfully', data: properties });
+  sendResponse(res, {
+    status_code: 200,
+    success: true,
+    message: 'Properties fetched successfully',
+    data: { items: properties, total, page, pageSize },
+  });
 });
 
 // ── GET /properties/:listingKey  ──────────────────────────────────────────────

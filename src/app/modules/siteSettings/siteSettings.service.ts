@@ -12,6 +12,9 @@ const DEFAULTS: ISiteSettings = {
   instagram: '',
   youtube:   '',
   linkedin:  '',
+  heroHeadline: 'Experience Luxury Living\nBeyond Expectations',
+  heroSubtext:
+    'Step into exclusive properties that combine timeless design, modern comfort, and the finest neighborhood amenities.',
 };
 
 // Singleton — creates with defaults on first access; merges defaults for legacy docs missing social fields

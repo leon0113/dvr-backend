@@ -45,6 +45,8 @@ const update = asyncHandler(async (req: Request, res: Response) => {
     instagram,
     youtube,
     linkedin,
+    heroHeadline,
+    heroSubtext,
   } = req.body;
   const result = await siteSettingsService.update({
     mobile,
@@ -57,6 +59,8 @@ const update = asyncHandler(async (req: Request, res: Response) => {
     instagram,
     youtube,
     linkedin,
+    heroHeadline,
+    heroSubtext,
   });
   clearNotifyInboxCache();
   sendResponse(res, { status_code: 200, success: true, message: 'Site settings updated', data: result });
