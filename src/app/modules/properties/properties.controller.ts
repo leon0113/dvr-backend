@@ -7,6 +7,22 @@ import ApiError from '../../../errors/ApiError';
 const AMPRE_BASE = 'https://query.ampre.ca/odata';
 const PLACEHOLDER_IMAGE_URL = 'https://placehold.co/800x600?text=No+Image';
 
+// AMPRE gives us three separate tokens (enforced server-side by `jti`):
+//   IDX — active listings only, used for the public site.
+//   DLA — DVR brokerage's own listings, used for the Featured section.
+//   VOW — full access incl. sold/closed, used only for history lookups (gated by login).
+type FeedKind = 'idx' | 'dla' | 'vow';
+const tokenFor = (kind: FeedKind): string | undefined => {
+  switch (kind) {
+    case 'idx':
+      return process.env.AMPRE_TOKEN_IDX || process.env.AMPRE_TOKEN;
+    case 'dla':
+      return process.env.AMPRE_TOKEN_DLA || process.env.AMPRE_TOKEN_DVR || process.env.AMPRE_TOKEN;
+    case 'vow':
+      return process.env.AMPRE_TOKEN_VOW || process.env.AMPRE_TOKEN;
+  }
+};
+
 const LIST_SELECT = [
   'ListingKey', 'ListingId', 'ListPrice', 'UnparsedAddress', 'City',
   'StateOrProvince', 'CountyOrParish',
@@ -28,6 +44,9 @@ interface RawProperty {
   ListingKey: string;
   [key: string]: unknown;
   ImageURL?: string | null;
+  UnparsedAddress?: string | null;
+  StandardStatus?: string | null;
+  requiresLogin?: boolean;
 }
 
 interface ODataResponse<T> {
@@ -71,6 +90,66 @@ const normalizeMediaUrl = (url: string): string => {
   }
 };
 
+// For a batch of (address, current-listing-key) pairs, query the VOW feed and
+// return the set of addresses that have at least one OTHER listing on record
+// (i.e. a prior or concurrent listing at the same address). These are the
+// listings we gate behind login so users can see the full history.
+const findAddressesWithHistory = async (
+  pairs: Array<{ address: string; listingKey: string }>,
+): Promise<Set<string>> => {
+  const vowToken = tokenFor('vow');
+  if (!vowToken || pairs.length === 0) return new Set();
+
+  const vowHeaders = {
+    Authorization: `Bearer ${vowToken}`,
+    Accept: 'application/json',
+  };
+  const withHistory = new Set<string>();
+
+  // Chunk to keep the URL under typical limits — 25 addresses per request is safe.
+  const chunkSize = 25;
+  for (let i = 0; i < pairs.length; i += chunkSize) {
+    const chunk = pairs.slice(i, i + chunkSize);
+    const addrList = chunk
+      .map((p) => `'${p.address.replace(/'/g, "''")}'`)
+      .join(',');
+    const url =
+      `${AMPRE_BASE}/Property` +
+      `?$filter=${encodeURIComponent(`UnparsedAddress in (${addrList})`)}` +
+      `&$select=ListingKey,UnparsedAddress` +
+      `&$top=500`;
+
+    try {
+      const vowRes = await axios.get(url, { headers: vowHeaders, timeout: 10000 });
+      const rows = ((vowRes.data as ODataResponse<{ ListingKey: string; UnparsedAddress: string }>)
+        .value ?? []);
+
+      const keysByAddr = new Map<string, Set<string>>();
+      for (const row of rows) {
+        if (!row.UnparsedAddress || !row.ListingKey) continue;
+        let set = keysByAddr.get(row.UnparsedAddress);
+        if (!set) {
+          set = new Set();
+          keysByAddr.set(row.UnparsedAddress, set);
+        }
+        set.add(row.ListingKey);
+      }
+
+      for (const pair of chunk) {
+        const keys = keysByAddr.get(pair.address);
+        // History exists if VOW knows of a second listing at this address.
+        if (keys && (keys.size > 1 || (keys.size === 1 && !keys.has(pair.listingKey)))) {
+          withHistory.add(pair.listingKey);
+        }
+      }
+    } catch {
+      // VOW lookup failures shouldn't break the public list — fail open.
+    }
+  }
+
+  return withHistory;
+};
+
 // ── GET /properties  ──────────────────────────────────────────────────────────
 const getProperties = asyncHandler(async (req: Request, res: Response) => {
   const { source, city, type, q, page: pageRaw, pageSize: pageSizeRaw } =
@@ -83,10 +162,15 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
       pageSize?: string;
     };
 
-  const token =
-    source === 'featured'
-      ? (process.env.AMPRE_TOKEN_DVR || process.env.AMPRE_TOKEN)
-      : process.env.AMPRE_TOKEN;
+  // If the search term looks like an MLS number (e.g. X12909086, S12851730), route
+  // through VOW so sold/closed listings also surface. The caller will see them gated
+  // behind the login overlay. Text searches stay on IDX (public, active-only).
+  const trimmedQ = q?.trim() ?? '';
+  const isMlsKeyQuery = /^[A-Za-z]\d{4,}$/.test(trimmedQ);
+
+  const feedKind: FeedKind =
+    source === 'featured' ? 'dla' : isMlsKeyQuery ? 'vow' : 'idx';
+  const token = tokenFor(feedKind);
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
 
   const page = Math.max(1, parseInt(String(pageRaw ?? '1'), 10) || 1);
@@ -99,7 +183,10 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
   const queryParts: string[] = [];
   const filterClauses: string[] = [];
 
-  filterClauses.push(`StandardStatus eq 'Active'`);
+  // MLS lookups resolve any status (sold/closed included). Other queries stay active-only.
+  if (!isMlsKeyQuery) {
+    filterClauses.push(`StandardStatus eq 'Active'`);
+  }
 
   if (source === 'featured') {
     filterClauses.push(`ListOfficeName eq 'DREAM VALLEY REALTY INC.'`);
@@ -121,16 +208,23 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  if (q?.trim()) {
-    const escaped = q.trim().replace(/'/g, "''");
-    // ListingKey is the OData entity key — use eq, not contains (AMPRE 400s otherwise).
-    // Other text fields support contains().
-    filterClauses.push(
-      `(ListingKey eq '${escaped}'` +
-        ` or contains(ListingId, '${escaped}')` +
-        ` or contains(UnparsedAddress, '${escaped}')` +
-        ` or contains(City, '${escaped}'))`,
-    );
+  if (trimmedQ) {
+    const escaped = trimmedQ.replace(/'/g, "''");
+    // ListingId is not filterable on the IDX feed (AMPRE 1108); on TRREB it's
+    // the same value as ListingKey anyway, so matching ListingKey is enough.
+    if (isMlsKeyQuery) {
+      // Exact MLS-number lookup. Skip Active-only filter so sold/closed resolve too.
+      filterClauses.push(`ListingKey eq '${escaped}'`);
+    } else {
+      // ListingKey is the OData entity key — must use eq, not contains.
+      // Text fields (address/city/postal) support contains().
+      filterClauses.push(
+        `(ListingKey eq '${escaped}'` +
+          ` or contains(UnparsedAddress, '${escaped}')` +
+          ` or contains(City, '${escaped}')` +
+          ` or contains(PostalCode, '${escaped}'))`,
+      );
+    }
   }
 
   queryParts.push(`$filter=${encodeURIComponent(filterClauses.join(' and '))}`);
@@ -195,6 +289,24 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
+  // Flag listings that require login to view the full detail page. Two triggers:
+  //   1. Listing isn't currently Active (sold/closed/terminated/expired) — VOW-only.
+  //   2. VOW has other listings at the same address (historical turnover).
+  if (properties.length > 0) {
+    const pairs = properties
+      .map((p) => ({
+        address: String(p.UnparsedAddress ?? '').trim(),
+        listingKey: p.ListingKey,
+      }))
+      .filter((p) => p.address.length > 0);
+
+    const gated = await findAddressesWithHistory(pairs);
+    for (const prop of properties) {
+      const notActive = String(prop.StandardStatus ?? '').toLowerCase() !== 'active';
+      prop.requiresLogin = notActive || gated.has(prop.ListingKey);
+    }
+  }
+
   sendResponse(res, {
     status_code: 200,
     success: true,
@@ -206,11 +318,12 @@ const getProperties = asyncHandler(async (req: Request, res: Response) => {
 // ── GET /properties/:listingKey  ──────────────────────────────────────────────
 const getPropertyByKey = asyncHandler(async (req: Request, res: Response) => {
   const { listingKey } = req.params;
-  const { source } = req.query as { source?: string };
-  const token =
-    source === 'featured'
-      ? (process.env.AMPRE_TOKEN_DVR || process.env.AMPRE_TOKEN)
-      : process.env.AMPRE_TOKEN;
+  const { source, withHistory } = req.query as { source?: string; withHistory?: string };
+  // Detail page uses VOW when the caller asks for history (it's the only feed
+  // that can see sold/closed records); otherwise routes by source like the list.
+  const feedKind: FeedKind =
+    withHistory === '1' ? 'vow' : source === 'featured' ? 'dla' : 'idx';
+  const token = tokenFor(feedKind);
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
 
   // 1. Full property record (no $select = all fields)
@@ -247,11 +360,40 @@ const getPropertyByKey = asyncHandler(async (req: Request, res: Response) => {
     rooms = roomsRes.data?.value ?? [];
   } catch { /* rooms endpoint may not exist */ }
 
+  // 4. Cross-listing price history (VOW-only). For any listing at the same address,
+  // oldest-first so the UI can render the timeline top-to-bottom or reverse as it likes.
+  let priceHistory: Array<Record<string, unknown>> = [];
+  if (withHistory === '1' && property.UnparsedAddress) {
+    try {
+      const vowToken = tokenFor('vow');
+      if (vowToken) {
+        const address = String(property.UnparsedAddress).replace(/'/g, "''");
+        const historyUrl =
+          `${AMPRE_BASE}/Property` +
+          `?$filter=${encodeURIComponent(`UnparsedAddress eq '${address}'`)}` +
+          `&$select=ListingKey,ListingId,ListingContractDate,CloseDate,ListPrice,ClosePrice,` +
+            `MlsStatus,StandardStatus,TransactionType,ListOfficeName` +
+          `&$orderby=${encodeURIComponent('ListingContractDate desc')}` +
+          `&$top=50`;
+        const historyRes = await axios.get(historyUrl, {
+          headers: { Authorization: `Bearer ${vowToken}`, Accept: 'application/json' },
+          timeout: 10000,
+        });
+        priceHistory = (historyRes.data?.value ?? []) as Array<Record<string, unknown>>;
+      }
+    } catch { /* VOW failure — detail page falls back to single-row history */ }
+  }
+
   sendResponse(res, {
     status_code: 200,
     success: true,
     message: 'Property fetched successfully',
-    data: { ...property, images: uniqueImages.length ? uniqueImages : [PLACEHOLDER_IMAGE_URL], rooms },
+    data: {
+      ...property,
+      images: uniqueImages.length ? uniqueImages : [PLACEHOLDER_IMAGE_URL],
+      rooms,
+      priceHistory,
+    },
   });
 });
 
